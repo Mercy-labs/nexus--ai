@@ -1,3 +1,4 @@
+
 """Tests for the NEXUS task dependency graph."""
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from nexus.planning.dependency_graph import (
     DependencyCycleError,
     DuplicateTaskError,
+    GraphError,
     GraphTask,
     InvalidDependencyError,
     TaskDependencyGraph,
@@ -28,7 +30,6 @@ def make_task(
 
 def build_sample_graph() -> TaskDependencyGraph:
     graph = TaskDependencyGraph()
-
     graph.add_tasks([
         make_task("A", duration=3),
         make_task("B", duration=2),
@@ -36,7 +37,6 @@ def build_sample_graph() -> TaskDependencyGraph:
         make_task("D", {"C"}, duration=2),
         make_task("E", {"C"}, duration=4),
     ])
-
     return graph
 
 
@@ -114,7 +114,6 @@ class TestDependencyAlgorithms:
         graph = build_sample_graph()
         critical = graph.critical_path()
 
-        # A -> C -> E = 3 + 5 + 4 = 12
         assert critical.estimated_duration == 12
         assert critical.task_ids == ("A", "C", "E")
 
@@ -141,7 +140,6 @@ class TestTaskReadiness:
     def test_dependent_task_waits_for_prerequisites(self):
         graph = build_sample_graph()
 
-        graph.update_state("A", TaskGraphState.READY)
         graph.update_state("A", TaskGraphState.RUNNING)
         graph.update_state("A", TaskGraphState.COMPLETED)
 
@@ -156,18 +154,8 @@ class TestTaskReadiness:
         graph = build_sample_graph()
 
         for task_id in ("A", "B"):
-            graph.update_state(
-                task_id,
-                TaskGraphState.READY,
-            )
-            graph.update_state(
-                task_id,
-                TaskGraphState.RUNNING,
-            )
-            graph.update_state(
-                task_id,
-                TaskGraphState.COMPLETED,
-            )
+            graph.update_state(task_id, TaskGraphState.RUNNING)
+            graph.update_state(task_id, TaskGraphState.COMPLETED)
 
         ready = {
             task.task_id
@@ -180,10 +168,7 @@ class TestTaskReadiness:
         graph = build_sample_graph()
 
         with pytest.raises(InvalidDependencyError):
-            graph.update_state(
-                "C",
-                TaskGraphState.READY,
-            )
+            graph.update_state("C", TaskGraphState.READY)
 
 
 class TestFailurePropagation:
@@ -191,7 +176,6 @@ class TestFailurePropagation:
     def test_failed_dependency_blocks_descendants(self):
         graph = build_sample_graph()
 
-        graph.update_state("A", TaskGraphState.READY)
         graph.update_state("A", TaskGraphState.RUNNING)
         graph.update_state("A", TaskGraphState.FAILED)
 
@@ -209,15 +193,11 @@ class TestFailurePropagation:
     def test_completed_task_cannot_be_reopened(self):
         graph = build_sample_graph()
 
-        graph.update_state("A", TaskGraphState.READY)
         graph.update_state("A", TaskGraphState.RUNNING)
         graph.update_state("A", TaskGraphState.COMPLETED)
 
-        with pytest.raises(Exception):
-            graph.update_state(
-                "A",
-                TaskGraphState.PENDING,
-            )
+        with pytest.raises(GraphError):
+            graph.update_state("A", TaskGraphState.PENDING)
 
 
 class TestGraphInspection:
@@ -227,7 +207,7 @@ class TestGraphInspection:
         snapshot = graph.snapshot()
 
         assert snapshot["task_count"] == 5
-        assert snapshot["edge_count"] == 5
+        assert snapshot["edge_count"] == 4
         assert len(snapshot["tasks"]) == 5
 
     def test_revision_increases_after_mutation(self):
