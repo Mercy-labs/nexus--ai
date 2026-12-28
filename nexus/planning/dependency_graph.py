@@ -1,3 +1,4 @@
+
 """
 NEXUS Task Dependency Graph.
 
@@ -25,7 +26,7 @@ import threading
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable
 
 
 class GraphError(RuntimeError):
@@ -80,10 +81,8 @@ class GraphTask:
     def __post_init__(self) -> None:
         if not self.task_id.strip():
             raise ValueError("task_id cannot be empty")
-
         if not self.name.strip():
             raise ValueError("name cannot be empty")
-
         if self.estimated_duration < 0:
             raise ValueError(
                 "estimated_duration cannot be negative"
@@ -109,19 +108,7 @@ class CriticalPath:
 
 
 class TaskDependencyGraph:
-    """
-    Thread-safe task dependency graph.
-
-    Edges point from prerequisites to dependent tasks.
-
-    Example:
-        A -> C
-        B -> C
-        C -> D
-
-    A and B can run concurrently. C waits for both.
-    D waits for C.
-    """
+    """Thread-safe directed acyclic task dependency graph."""
 
     def __init__(self) -> None:
         self._tasks: dict[str, GraphTask] = {}
@@ -147,9 +134,7 @@ class TaskDependencyGraph:
                 for task in self._tasks.values()
             )
 
-    # ---------------------------------------------------------------
     # Registration
-    # ---------------------------------------------------------------
 
     def add_task(self, task: GraphTask) -> None:
         with self._lock:
@@ -163,10 +148,7 @@ class TaskDependencyGraph:
                     "A task cannot depend on itself"
                 )
 
-            missing = task.dependencies.difference(
-                self._tasks
-            )
-
+            missing = task.dependencies.difference(self._tasks)
             if missing:
                 raise UnknownTaskError(
                     f"Unknown prerequisites: {sorted(missing)}"
@@ -175,31 +157,21 @@ class TaskDependencyGraph:
             self._tasks[task.task_id] = task
 
             for dependency in task.dependencies:
-                self._dependents[dependency].add(
-                    task.task_id
-                )
+                self._dependents[dependency].add(task.task_id)
 
             self._revision += 1
 
             if self._has_cycle_unlocked():
                 self._remove_task_unlocked(task.task_id)
+                self._revision -= 1
                 raise DependencyCycleError(
                     "Adding task would create a dependency cycle"
                 )
 
             self._refresh_ready_states_unlocked()
 
-    def add_tasks(
-        self,
-        tasks: Iterable[GraphTask],
-    ) -> None:
-        """
-        Add a group atomically.
-
-        All prerequisite IDs must exist either in the current graph
-        or in the submitted group.
-        """
-
+    def add_tasks(self, tasks: Iterable[GraphTask]) -> None:
+        """Add a group of tasks atomically."""
         batch = list(tasks)
 
         with self._lock:
@@ -211,10 +183,7 @@ class TaskDependencyGraph:
             original_revision = self._revision
 
             try:
-                batch_ids = [
-                    task.task_id
-                    for task in batch
-                ]
+                batch_ids = [task.task_id for task in batch]
 
                 if len(batch_ids) != len(set(batch_ids)):
                     raise DuplicateTaskError(
@@ -225,7 +194,6 @@ class TaskDependencyGraph:
                 submitted = set(batch_ids)
 
                 duplicates = existing.intersection(submitted)
-
                 if duplicates:
                     raise DuplicateTaskError(
                         f"Tasks already exist: {sorted(duplicates)}"
@@ -233,11 +201,8 @@ class TaskDependencyGraph:
 
                 for task in batch:
                     missing = (
-                        task.dependencies
-                        - existing
-                        - submitted
+                        task.dependencies - existing - submitted
                     )
-
                     if missing:
                         raise UnknownTaskError(
                             f"Unknown prerequisites for "
@@ -251,7 +216,6 @@ class TaskDependencyGraph:
 
                 for task in batch:
                     self._tasks[task.task_id] = task
-
                     for dependency in task.dependencies:
                         self._dependents[dependency].add(
                             task.task_id
@@ -268,15 +232,13 @@ class TaskDependencyGraph:
             except Exception:
                 self._tasks = original_tasks
                 self._dependents = defaultdict(
-                    set,
-                    original_dependents,
+                    set, original_dependents
                 )
                 self._revision = original_revision
                 raise
 
     def _remove_task_unlocked(self, task_id: str) -> None:
         task = self._tasks.pop(task_id, None)
-
         if task is None:
             return
 
@@ -285,19 +247,15 @@ class TaskDependencyGraph:
 
         self._dependents.pop(task_id, None)
 
-    # ---------------------------------------------------------------
     # Retrieval
-    # ---------------------------------------------------------------
 
     def get_task(self, task_id: str) -> GraphTask:
         with self._lock:
             task = self._tasks.get(task_id)
-
             if task is None:
                 raise UnknownTaskError(
                     f"Unknown task: {task_id}"
                 )
-
             return task
 
     def tasks(self) -> tuple[GraphTask, ...]:
@@ -308,22 +266,20 @@ class TaskDependencyGraph:
             )
 
     def dependencies_of(self, task_id: str) -> tuple[str, ...]:
-        task = self.get_task(task_id)
-
-        return tuple(sorted(task.dependencies))
+        with self._lock:
+            if task_id not in self._tasks:
+                raise UnknownTaskError(task_id)
+            return tuple(
+                sorted(self._tasks[task_id].dependencies)
+            )
 
     def dependents_of(self, task_id: str) -> tuple[str, ...]:
         with self._lock:
             if task_id not in self._tasks:
                 raise UnknownTaskError(task_id)
+            return tuple(sorted(self._dependents[task_id]))
 
-            return tuple(
-                sorted(self._dependents[task_id])
-            )
-
-    # ---------------------------------------------------------------
     # Graph algorithms
-    # ---------------------------------------------------------------
 
     def _indegree_unlocked(self) -> dict[str, int]:
         return {
@@ -333,13 +289,11 @@ class TaskDependencyGraph:
 
     def _has_cycle_unlocked(self) -> bool:
         indegree = self._indegree_unlocked()
-
         queue = deque(
             task_id
             for task_id, degree in indegree.items()
             if degree == 0
         )
-
         visited = 0
 
         while queue:
@@ -348,7 +302,6 @@ class TaskDependencyGraph:
 
             for dependent in self._dependents[current]:
                 indegree[dependent] -= 1
-
                 if indegree[dependent] == 0:
                     queue.append(dependent)
 
@@ -361,15 +314,12 @@ class TaskDependencyGraph:
     def topological_order(self) -> tuple[str, ...]:
         with self._lock:
             indegree = self._indegree_unlocked()
-
             queue = [
                 task_id
                 for task_id, degree in indegree.items()
                 if degree == 0
             ]
-
             heapq.heapify(queue)
-
             ordered: list[str] = []
 
             while queue:
@@ -380,7 +330,6 @@ class TaskDependencyGraph:
                     self._dependents[current]
                 ):
                     indegree[dependent] -= 1
-
                     if indegree[dependent] == 0:
                         heapq.heappush(queue, dependent)
 
@@ -392,16 +341,9 @@ class TaskDependencyGraph:
             return tuple(ordered)
 
     def execution_layers(self) -> tuple[ExecutionLayer, ...]:
-        """
-        Return dependency-safe parallel execution layers.
-
-        Tasks in the same layer have no dependency relationship
-        requiring one to finish before another starts.
-        """
-
+        """Return dependency-safe parallel execution layers."""
         with self._lock:
             indegree = self._indegree_unlocked()
-
             ready = sorted(
                 task_id
                 for task_id, degree in indegree.items()
@@ -425,10 +367,8 @@ class TaskDependencyGraph:
 
                 for current in current_layer:
                     visited += 1
-
                     for dependent in self._dependents[current]:
                         indegree[dependent] -= 1
-
                         if indegree[dependent] == 0:
                             next_ready.append(dependent)
 
@@ -443,15 +383,9 @@ class TaskDependencyGraph:
             return tuple(layers)
 
     def critical_path(self) -> CriticalPath:
-        """
-        Calculate the longest estimated-duration path.
-
-        Uses dynamic programming over topological order.
-        """
-
+        """Calculate the longest estimated-duration path."""
         with self._lock:
             order = self.topological_order()
-
             longest: dict[str, float] = {}
             previous: dict[str, str | None] = {}
 
@@ -465,17 +399,13 @@ class TaskDependencyGraph:
 
                 best_dependency = max(
                     task.dependencies,
-                    key=lambda item: (
-                        longest[item],
-                        item,
-                    ),
+                    key=lambda item: (longest[item], item),
                 )
 
                 longest[task_id] = (
                     longest[best_dependency]
                     + task.estimated_duration
                 )
-
                 previous[task_id] = best_dependency
 
             if not longest:
@@ -500,9 +430,7 @@ class TaskDependencyGraph:
                 estimated_duration=longest[endpoint],
             )
 
-    # ---------------------------------------------------------------
     # Readiness and state
-    # ---------------------------------------------------------------
 
     def _refresh_ready_states_unlocked(self) -> None:
         for task in self._tasks.values():
@@ -533,20 +461,14 @@ class TaskDependencyGraph:
     def ready_tasks(self) -> tuple[GraphTask, ...]:
         with self._lock:
             self._refresh_ready_states_unlocked()
-
             ready = [
                 task
                 for task in self._tasks.values()
                 if task.state == TaskGraphState.READY
             ]
-
             ready.sort(
-                key=lambda item: (
-                    item.priority,
-                    item.task_id,
-                )
+                key=lambda item: (item.priority, item.task_id)
             )
-
             return tuple(ready)
 
     def update_state(
@@ -559,7 +481,6 @@ class TaskDependencyGraph:
     ) -> None:
         with self._lock:
             task = self._tasks.get(task_id)
-
             if task is None:
                 raise UnknownTaskError(task_id)
 
@@ -611,7 +532,6 @@ class TaskDependencyGraph:
             task.state = state
             task.result_reference = result_reference
             task.error = error
-
             self._revision += 1
 
             if state in {
@@ -622,21 +542,25 @@ class TaskDependencyGraph:
             }:
                 self._refresh_ready_states_unlocked()
 
-    # ---------------------------------------------------------------
     # Failure propagation
-    # ---------------------------------------------------------------
 
     def block_descendants(
         self,
         task_id: str,
     ) -> tuple[str, ...]:
+        """
+        Block pending or ready descendants of a task.
+
+        Traversal continues through every descendant, including
+        descendants that are already terminal.
+        """
         with self._lock:
             if task_id not in self._tasks:
                 raise UnknownTaskError(task_id)
 
-            blocked: list[str] = []
-            queue = deque(self._dependents[task_id])
+            blocked: set[str] = set()
             visited: set[str] = set()
+            queue = deque(sorted(self._dependents[task_id]))
 
             while queue:
                 current = queue.popleft()
@@ -645,7 +569,6 @@ class TaskDependencyGraph:
                     continue
 
                 visited.add(current)
-
                 task = self._tasks[current]
 
                 if task.state in {
@@ -653,18 +576,20 @@ class TaskDependencyGraph:
                     TaskGraphState.READY,
                 }:
                     task.state = TaskGraphState.BLOCKED
-                    blocked.append(current)
+                    task.error = (
+                        f"Blocked because prerequisite {task_id} "
+                        "failed or was invalidated."
+                    )
+                    blocked.add(current)
 
-                queue.extend(self._dependents[current])
+                queue.extend(sorted(self._dependents[current]))
 
             if blocked:
                 self._revision += 1
 
             return tuple(sorted(blocked))
 
-    # ---------------------------------------------------------------
-    # Graph inspection
-    # ---------------------------------------------------------------
+    # Inspection
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -679,21 +604,15 @@ class TaskDependencyGraph:
                     {
                         "task_id": task.task_id,
                         "name": task.name,
-                        "dependencies": sorted(
-                            task.dependencies
-                        ),
+                        "dependencies": sorted(task.dependencies),
                         "dependents": sorted(
                             self._dependents[task.task_id]
                         ),
-                        "estimated_duration": (
-                            task.estimated_duration
-                        ),
+                        "estimated_duration": task.estimated_duration,
                         "priority": task.priority,
                         "state": task.state.value,
                         "metadata": dict(task.metadata),
-                        "result_reference": (
-                            task.result_reference
-                        ),
+                        "result_reference": task.result_reference,
                         "error": task.error,
                     }
                     for task in sorted(
