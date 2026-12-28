@@ -1,0 +1,613 @@
+"""
+NEXUS Hierarchical Planner Unit Tests.
+
+Tests objective creation, task hierarchy management,
+planning constraints, validation, compilation and analysis.
+"""
+
+import pytest
+
+from nexus.planning.dependency_graph import (
+    TaskGraphState,
+)
+from nexus.planning.hierarchical_planner import (
+    HierarchicalPlanner,
+    PlanningConstraints,
+    PlanTask,
+    PlanState,
+    PlanningError,
+    PlanValidationError,
+    PlanCompilationError,
+)
+
+
+@pytest.fixture
+def planner_and_plan():
+    planner = HierarchicalPlanner()
+
+    objective = planner.create_objective(
+        objective_id="objective-001",
+        title="Build a research platform",
+        description="Create a reliable research platform.",
+        success_criteria=[
+            "Platform architecture is implemented",
+            "Core systems pass validation",
+        ],
+    )
+
+    plan = planner.create_plan(
+        objective,
+        plan_id="plan-001",
+    )
+
+    return planner, plan
+
+
+def make_task(
+    task_id,
+    *,
+    parent_id=None,
+    depth=0,
+    dependencies=None,
+    priority=100,
+    duration=1.0,
+):
+    return PlanTask(
+        task_id=task_id,
+        title=f"Task {task_id}",
+        description=f"Description for task {task_id}",
+        success_criteria=["Task completed successfully"],
+        parent_id=parent_id,
+        depth=depth,
+        dependencies=set(dependencies or []),
+        priority=priority,
+        estimated_duration=duration,
+    )
+
+
+class TestObjectiveCreation:
+
+    def test_create_objective(self, planner_and_plan):
+        planner, plan = planner_and_plan
+
+        assert plan.objective.objective_id == "objective-001"
+        assert plan.objective.title == "Build a research platform"
+        assert plan.objective.state.value == "open"
+
+    def test_create_objective_preserves_success_criteria(
+        self,
+        planner_and_plan,
+    ):
+        _, plan = planner_and_plan
+
+        assert len(plan.objective.success_criteria) == 2
+
+    def test_empty_objective_id_is_rejected(self):
+        planner = HierarchicalPlanner()
+
+        with pytest.raises(ValueError):
+            planner.create_objective(
+                objective_id="",
+                title="Example",
+                description="Example objective",
+            )
+
+    def test_empty_objective_title_is_rejected(self):
+        planner = HierarchicalPlanner()
+
+        with pytest.raises(ValueError):
+            planner.create_objective(
+                objective_id="objective-001",
+                title="",
+                description="Example objective",
+            )
+
+    def test_duplicate_plan_id_is_rejected(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        with pytest.raises(PlanningError):
+            planner.create_plan(
+                plan.objective,
+                plan_id=plan.plan_id,
+            )
+
+
+class TestTaskHierarchy:
+
+    def test_add_root_task(self, planner_and_plan):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("ROOT"),
+        )
+
+        assert "ROOT" in plan.tasks
+        assert plan.objective.root_task_ids == ["ROOT"]
+
+    def test_add_subtask(self, planner_and_plan):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("ROOT"),
+        )
+
+        child = planner.add_subtask(
+            plan.plan_id,
+            "ROOT",
+            task_id="CHILD",
+            title="Implement core",
+            description="Implement the core subsystem.",
+        )
+
+        assert child.parent_id == "ROOT"
+        assert child.depth == 1
+
+    def test_children_are_sorted_by_priority(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("ROOT"),
+        )
+
+        planner.add_subtask(
+            plan.plan_id,
+            "ROOT",
+            task_id="LOW",
+            title="Low priority",
+            description="Low priority work.",
+            priority=90,
+        )
+
+        planner.add_subtask(
+            plan.plan_id,
+            "ROOT",
+            task_id="HIGH",
+            title="High priority",
+            description="High priority work.",
+            priority=10,
+        )
+
+        children = plan.children_of("ROOT")
+
+        assert [task.task_id for task in children] == [
+            "HIGH",
+            "LOW",
+        ]
+
+    def test_unknown_parent_is_rejected(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        with pytest.raises(PlanningError):
+            planner.add_subtask(
+                plan.plan_id,
+                "UNKNOWN",
+                task_id="CHILD",
+                title="Child",
+                description="Child task.",
+            )
+
+    def test_invalid_root_depth_is_rejected(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        with pytest.raises(PlanValidationError):
+            planner.add_task(
+                plan.plan_id,
+                make_task("ROOT", depth=1),
+            )
+
+    def test_duplicate_task_id_is_rejected(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("ROOT"),
+        )
+
+        with pytest.raises(PlanningError):
+            planner.add_task(
+                plan.plan_id,
+                make_task("ROOT"),
+            )
+
+
+class TestPlanningConstraints:
+
+    def test_maximum_task_count_is_enforced(self):
+        planner = HierarchicalPlanner(
+            PlanningConstraints(max_tasks=1)
+        )
+
+        objective = planner.create_objective(
+            objective_id="objective-limit",
+            title="Limited plan",
+            description="Test task limits.",
+        )
+
+        plan = planner.create_plan(
+            objective,
+            plan_id="limited-plan",
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("FIRST"),
+        )
+
+        with pytest.raises(PlanValidationError):
+            planner.add_task(
+                plan.plan_id,
+                make_task("SECOND"),
+            )
+
+    def test_maximum_child_count_is_enforced(self):
+        planner = HierarchicalPlanner(
+            PlanningConstraints(
+                max_children_per_task=1
+            )
+        )
+
+        objective = planner.create_objective(
+            objective_id="objective-children",
+            title="Child limit",
+            description="Test child limits.",
+        )
+
+        plan = planner.create_plan(
+            objective,
+            plan_id="child-plan",
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("ROOT"),
+        )
+
+        planner.add_subtask(
+            plan.plan_id,
+            "ROOT",
+            task_id="CHILD-1",
+            title="First child",
+            description="First child task.",
+        )
+
+        with pytest.raises(PlanValidationError):
+            planner.add_subtask(
+                plan.plan_id,
+                "ROOT",
+                task_id="CHILD-2",
+                title="Second child",
+                description="Second child task.",
+            )
+
+    def test_maximum_depth_is_enforced(self):
+        planner = HierarchicalPlanner(
+            PlanningConstraints(max_depth=2)
+        )
+
+        objective = planner.create_objective(
+            objective_id="objective-depth",
+            title="Depth limit",
+            description="Test depth limits.",
+        )
+
+        plan = planner.create_plan(
+            objective,
+            plan_id="depth-plan",
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("ROOT"),
+        )
+
+        planner.add_subtask(
+            plan.plan_id,
+            "ROOT",
+            task_id="CHILD",
+            title="Child",
+            description="Child task.",
+        )
+
+        with pytest.raises(PlanValidationError):
+            planner.add_subtask(
+                plan.plan_id,
+                "CHILD",
+                task_id="GRANDCHILD",
+                title="Grandchild",
+                description="Grandchild task.",
+            )
+
+
+class TestPlanValidation:
+
+    def test_empty_plan_is_invalid(self, planner_and_plan):
+        planner, plan = planner_and_plan
+
+        report = planner.validate(plan.plan_id)
+
+        assert report.valid is False
+        assert any(
+            issue.code == "EMPTY_PLAN"
+            for issue in report.issues
+        )
+
+    def test_valid_plan_passes_validation(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("ROOT"),
+        )
+
+        report = planner.validate(plan.plan_id)
+
+        assert report.valid is True
+        assert report.issues == []
+        assert plan.state == PlanState.VALIDATED
+
+    def test_missing_description_is_detected(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            PlanTask(
+                task_id="UNDESCRIBED",
+                title="Undescribed task",
+                description="",
+                success_criteria=["Complete"],
+            ),
+        )
+
+        report = planner.validate(plan.plan_id)
+
+        assert report.valid is False
+        assert any(
+            issue.code == "MISSING_DESCRIPTION"
+            for issue in report.issues
+        )
+
+    def test_unknown_dependency_is_detected(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task(
+                "TASK-A",
+                dependencies={"MISSING"},
+            ),
+        )
+
+        report = planner.validate(plan.plan_id)
+
+        assert report.valid is False
+        assert any(
+            issue.code == "MISSING_DEPENDENCY"
+            for issue in report.issues
+        )
+
+    def test_duration_limit_is_enforced(self):
+        planner = HierarchicalPlanner(
+            PlanningConstraints(
+                max_estimated_duration=5.0
+            )
+        )
+
+        objective = planner.create_objective(
+            objective_id="objective-duration",
+            title="Duration test",
+            description="Test duration limits.",
+        )
+
+        plan = planner.create_plan(
+            objective,
+            plan_id="duration-plan",
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A", duration=3.0),
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("B", duration=4.0),
+        )
+
+        report = planner.validate(plan.plan_id)
+
+        assert report.valid is False
+        assert any(
+            issue.code == "DURATION_LIMIT"
+            for issue in report.issues
+        )
+
+
+class TestPlanCompilation:
+
+    def test_valid_plan_compiles_into_graph(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A"),
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task(
+                "B",
+                dependencies={"A"},
+            ),
+        )
+
+        graph = planner.compile(plan.plan_id)
+
+        assert graph.task_count == 2
+        assert graph.edge_count == 1
+        assert graph.topological_order() == ("A", "B")
+
+    def test_compiled_graph_preserves_task_metadata(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A"),
+        )
+
+        graph = planner.compile(plan.plan_id)
+        task = graph.get_task("A")
+
+        assert task.name == "Task A"
+        assert task.metadata["description"] == (
+            "Description for task A"
+        )
+
+    def test_compiled_plan_becomes_ready(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A"),
+        )
+
+        planner.compile(plan.plan_id)
+
+        assert plan.state == PlanState.READY
+
+    def test_invalid_plan_cannot_be_compiled(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        with pytest.raises(PlanCompilationError):
+            planner.compile(plan.plan_id)
+
+    def test_graph_can_be_retrieved_after_compilation(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A"),
+        )
+
+        graph = planner.compile(plan.plan_id)
+        retrieved = planner.get_graph(plan.plan_id)
+
+        assert retrieved is graph
+
+
+class TestPlanAnalysis:
+
+    def test_progress_reports_task_count(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A"),
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("B"),
+        )
+
+        progress = planner.progress(plan.plan_id)
+
+        assert progress["total_tasks"] == 2
+        assert progress["completed_tasks"] == 0
+        assert progress["completion_ratio"] == 0.0
+
+    def test_snapshot_contains_objective_and_tasks(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A"),
+        )
+
+        snapshot = planner.snapshot(plan.plan_id)
+
+        assert snapshot["plan_id"] == plan.plan_id
+        assert snapshot["objective"]["title"] == (
+            "Build a research platform"
+        )
+        assert len(snapshot["tasks"]) == 1
+
+    def test_parallelism_analysis(
+        self,
+        planner_and_plan,
+    ):
+        planner, plan = planner_and_plan
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("A"),
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task("B"),
+        )
+
+        planner.add_task(
+            plan.plan_id,
+            make_task(
+                "C",
+                dependencies={"A", "B"},
+            ),
+        )
+
+        planner.compile(plan.plan_id)
+
+        analysis = planner.parallelism_analysis(
+            plan.plan_id
+        )
+
+        assert analysis["layer_count"] == 2
+        assert analysis["maximum_parallel_width"] == 2
